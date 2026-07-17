@@ -1,0 +1,914 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>CPA备考 · 本地网页版</title>
+<link rel="stylesheet" href="vendor/katex.min.css">
+<link rel="stylesheet" href="css/app.css">
+<!-- PDF 导入（jsdelivr CDN） -->
+<script src="https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js"></script>
+<script>
+  // 修复 file:// 协议下 PDF.js worker 跨域报错
+  if (typeof pdfjsLib !== 'undefined') {
+    pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js';
+  }
+</script>
+<!-- DOCX 导入（本地文件，离线可用） -->
+<script src="vendor/mammoth.browser.min.js"></script>
+<!-- CloudBase Web SDK -->
+<script src="https://web.sdk.qcloud.com/cloudbase-js-sdk/1.7.0/cloudbase.full.js"></script>
+</head>
+<body>
+
+<!-- ===== 诊断工具 · 全局错误边界 ===== -->
+<script>
+(function() {
+  'use strict';
+  var errors = [];
+  // 全局JS错误捕获
+  window.onerror = function(msg, url, line, col, err) {
+    var detail = { time: new Date().toISOString(), msg: msg, url: url, line: line, col: col };
+    if (err && err.stack) detail.stack = err.stack;
+    errors.push(detail);
+    console.error('%c[CPA诊断] 捕获全局错误: ' + msg + '%c (行:' + line + ')',
+      'color:#EE0A24;font-weight:bold;', 'color:#969799;');
+    // 在页面底部显示错误提示（如果 app div 存在）
+    showErrorBanner(msg, line);
+    return false; // 让浏览器也处理
+  };
+
+  // 未捕获Promise拒绝
+  window.onunhandledrejection = function(e) {
+    errors.push({ time: new Date().toISOString(), msg: 'Promise拒绝: ' + (e.reason || '未知'), type: 'unhandledrejection' });
+    console.error('%c[CPA诊断] 未捕获Promise拒绝:', 'color:#EE0A24;font-weight:bold;', e.reason);
+  };
+
+  function showErrorBanner(msg, line) {
+    try {
+      var app = document.getElementById('app');
+      if (!app) return;
+      // 最多显示3条错误
+      var banner = document.getElementById('diag-error-banner');
+      if (!banner) {
+        banner = document.createElement('div');
+        banner.id = 'diag-error-banner';
+        banner.style.cssText = 'position:fixed;bottom:10px;right:10px;z-index:10000;'
+          + 'background:#FFF1F0;border:1px solid #FFCCC7;border-radius:8px;'
+          + 'padding:10px 14px;font-size:12px;max-width:350px;cursor:pointer;'
+          + 'color:#323233;box-shadow:0 2px 8px rgba(0,0,0,0.12);';
+        banner.title = '点击查看所有错误 (已记录 ' + errors.length + ' 个)';
+        banner.onclick = function() { console.table(errors); alert('已输出 ' + errors.length + ' 条错误到控制台，按F12查看'); };
+        banner.innerHTML = '<span style="color:#EE0A24;font-weight:bold;">⚠️ 诊断: ' + errors.length + ' 个JS错误</span><br>'
+          + '<span style="font-size:11px;color:#969799;">最近: ' + (msg || '').slice(0, 60) + ' (行' + line + ')</span><br>'
+          + '<span style="font-size:10px;color:#1989FA;">点击查看详情 | F12打开控制台</span>';
+        document.body.appendChild(banner);
+      } else {
+        banner.querySelector('span').innerHTML = '<span style="color:#EE0A24;font-weight:bold;">⚠️ 诊断: ' + errors.length + ' 个JS错误</span><br>'
+          + '<span style="font-size:11px;color:#969799;">最近: ' + (msg || '').slice(0, 60) + ' (行' + line + ')</span>';
+        banner.title = '点击查看所有错误 (已记录 ' + errors.length + ' 个)';
+      }
+    } catch (_) {}
+  }
+
+  // 导出诊断API
+  window.__CPA_DIAG__ = {
+    errors: errors,
+    clear: function() { errors.length = 0; var b = document.getElementById('diag-error-banner'); if (b) b.remove(); },
+    summary: function() { console.table(errors); return errors; },
+    checkData: function() {
+      var vars = ['SUBJECTS','STRATEGY_GUIDE_HTML','CHAPTER_WEIGHTS',
+        'caiGuanChapters','caiGuanKnowledge','caiGuanExercises','caiGuanMindMap',
+        'zhanLueChapters','zhanLueKnowledge','zhanLueExercises','zhanLueMindMap',
+        'kuaiJiChapters','shenJiChapters','shuiFaChapters','jingJiFaChapters'];
+      var result = {};
+      vars.forEach(function(v) { result[v] = typeof window[v] !== 'undefined' ? '✅' : '❌缺失'; });
+      console.table(result);
+      return result;
+    }
+  };
+
+  console.log('%c[CPA诊断] 错误边界已激活 %c按F12 → 输入 __CPA_DIAG__.checkData() 检查数据完整性',
+    'color:#1989FA;font-weight:bold;', 'color:#969799;');
+})();
+</script>
+
+<div id="app">
+  <!-- ===== 页面内容区 ===== -->
+  <div class="page-content" id="pageContent">
+
+    <!-- Tab 1: 首页仪表盘 -->
+    <div class="page active" id="page-home">
+      <!-- 备考攻略入口（左上角） -->
+      <div style="display:flex;justify-content:space-between;align-items:center;padding:8px 0 0;">
+        <button class="weui-btn weui-btn-primary" onclick="showStrategyGuide()" style="font-size:16px;font-weight:600;padding:10px 20px;">📖 备考攻略</button>
+      </div>
+
+      <!-- 倒计时 + 预计总学习时长 -->
+      <div class="countdown">
+        <div class="countdown-col">
+          <div class="countdown-number" id="countdownDays">99</div>
+          <div class="countdown-label" id="countdownLabel">距离考试还有</div>
+        </div>
+        <div class="countdown-col">
+          <div class="countdown-number" id="countdownTotalHours" style="color:var(--weui-blue);">--h</div>
+          <div class="countdown-label">预计总学习时长</div>
+        </div>
+      </div>
+
+      <!-- 进度环 -->
+      <div class="weui-card">
+        <div class="weui-card-body">
+          <div class="progress-ring-container" id="progressRings"></div>
+        </div>
+      </div>
+
+      <!-- 今日任务 -->
+      <div class="weui-card" style="overflow:visible;">
+        <div class="weui-card-header">📌 今日任务</div>
+        <div class="weui-card-body" id="todayTasks">
+          <div class="empty-state">
+            <div class="empty-state-icon">📋</div>
+            <div class="empty-state-text">去规划Tab设置学习计划<br>即可显示今日任务</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 学习时长（自动计时） -->
+      <div class="weui-card">
+        <div class="weui-card-body" style="display:flex;align-items:center;gap:12px;">
+          <span style="font-size:24px;">⏰</span>
+          <span style="font-size:14px;color:var(--weui-fg-2);">今日已学：</span>
+          <span style="font-size:20px;font-weight:700;color:var(--weui-green);" id="todayHours">0h</span>
+          <span style="font-size:14px;color:var(--weui-fg-3);">/ <span id="dailyTarget">2h</span></span>
+          <div style="flex:1;"></div>
+          <span id="studyTimerLabel" style="font-size:11px;color:var(--weui-fg-3);">⏱ 自动计时中</span>
+        </div>
+      </div>
+
+      <!-- 每日鸡血语录 -->
+      <div class="daily-quote" id="dailyQuote">
+        <div class="daily-quote-emoji">💪</div>
+        <div class="daily-quote-text"></div>
+      </div>
+
+      <!-- 备考攻略 (子页面) -->
+      <div id="strategyGuide" style="display:none;">
+        <div class="nav-back" onclick="hideStrategyGuide()">← 返回首页</div>
+        <div class="page-header">📖 CPA考试全攻略</div>
+        <div class="page-subheader">适用年份：2026年 · 更新时间：2026年5月</div>
+        <div id="strategyContent"></div>
+      </div>
+    </div>
+
+    <!-- Tab 2: 学习 -->
+    <div class="page" id="page-study">
+
+      <!-- ===== 学习中心主体内容 ===== -->
+      <div id="studyMainContent">
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <div class="page-header">📖 学习中心</div>
+          <button class="weui-btn weui-btn-sm weui-btn-default" onclick="showNotes(currentStudySubject)" style="margin-top:20px;">📝 笔记</button>
+        </div>
+        <div class="page-subheader">选择科目和章节开始学习</div>
+
+        <!-- 科目切换 -->
+        <div class="weui-card mb-12">
+          <div class="weui-card-body" style="display:flex;gap:8px;flex-wrap:wrap;" id="studySubjectBtns">
+            <!-- JS 动态渲染所有科目按钮 -->
+          </div>
+        </div>
+
+        <!-- 全书知识框架（可折叠横幅） -->
+        <div class="framework-banner" id="frameworkBanner" style="display:none;">
+          <div class="framework-header" onclick="toggleFramework()">
+            <div class="framework-header-left">
+              <span class="framework-header-icon">&#9654;</span>
+              <span>全书知识框架</span>
+            </div>
+            <div style="display:flex;align-items:center;gap:8px;">
+              <span class="framework-header-preview" id="fwPreview"></span>
+              <span class="framework-header-arrow" id="fwArrow">&#9660;</span>
+            </div>
+          </div>
+          <div class="framework-body" id="fwBody">
+            <div class="framework-modules" id="fwModules"></div>
+            <div class="framework-logic" id="fwLogic"></div>
+            <div class="fw-mnemonic" id="fwMnemonic"></div>
+            <div class="fw-changes" id="fwChanges"></div>
+            <div class="framework-hint" id="fwHint"></div>
+          </div>
+        </div>
+
+        <!-- 章节网格 -->
+        <div class="chapter-grid" id="chapterGrid"></div>
+
+        <!-- 知识点详情 (子页面，默认隐藏) — 左侧栏+右侧内容布局 -->
+        <div id="knowledgeDetail" style="display:none;">
+          <div class="nav-back" onclick="showChapterList()">← 返回章节列表</div>
+          <div class="page-header" id="chapterDetailTitle"></div>
+          <div class="chapter-layout">
+            <!-- 左侧栏：模式切换 + 标题列表 -->
+            <div class="chapter-sidebar">
+              <div class="sidebar-mode-tabs" id="chapterSubTabs">
+                <button class="sidebar-tab-btn active" onclick="switchSidebarMode(0)">📖 <span>知识点</span></button>
+                <button class="sidebar-tab-btn" onclick="switchSidebarMode(1)">📚 <span>知识库</span></button>
+                <button class="sidebar-tab-btn" onclick="switchSidebarMode(2)">🧠 <span>思维导图</span></button>
+                <button class="sidebar-tab-btn" onclick="switchSidebarMode(3)">🔬 <span>诊断</span></button>
+                <button class="sidebar-tab-btn" onclick="switchSidebarMode(4)">🔮 <span>预习</span></button>
+              </div>
+              <div class="sidebar-title-list" id="sidebarTitleList"></div>
+            </div>
+            <!-- 右侧内容区 -->
+            <div class="chapter-content" id="chapterContent"></div>
+          </div>
+          <!-- 底部操作按钮 -->
+          <div style="text-align:center;padding:16px 0;" id="chapterActions">
+            <button class="weui-btn weui-btn-primary" onclick="markChapterComplete(currentChapterId)">✅ 标记本章已完成</button>
+            <button class="weui-btn weui-btn-default" id="speakBtn" onclick="toggleSpeakChapter(currentChapterId)">🔊 朗读本章</button>
+          </div>
+        </div>
+      </div><!-- end studyMainContent -->
+
+      <!-- 笔记 (子页面, 默认隐藏) -->
+      <div id="notesPage" style="display:none;">
+        <div class="nav-back" onclick="hideNotes()">← 返回学习中心</div>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+          <div class="page-header" id="notesTitle" style="margin-bottom:0;">📝 笔记</div>
+          <span class="notes-save-status" id="notesStatus">已保存</span>
+        </div>
+        <div class="page-subheader" id="notesSubheader"></div>
+        <!-- 科目切换 -->
+        <div style="display:flex;align-items:center;gap:8px;margin:8px 0 0;">
+          <span style="font-size:13px;color:var(--weui-fg-3);white-space:nowrap;">切换科目：</span>
+          <select class="form-input" id="notesSubjectSelect" onchange="switchNotesSubject(this.value)" style="width:auto;flex:1;min-width:140px;">
+            <!-- JS 动态填充 -->
+          </select>
+        </div>
+        <div class="notes-editor-wrap">
+          <!-- 格式工具栏 -->
+          <div class="notes-toolbar" id="notesToolbar">
+            <button class="ntb-btn" onclick="execNoteCmd('bold')" title="加粗 (Ctrl+B)"><b>B</b></button>
+            <button class="ntb-btn" onclick="execNoteCmd('italic')" title="斜体 (Ctrl+I)"><i>I</i></button>
+            <button class="ntb-btn" onclick="execNoteCmd('underline')" title="下划线 (Ctrl+U)"><u>U</u></button>
+            <span class="ntb-sep"></span>
+            <button class="ntb-btn ntb-color" style="color:#EE0A24;" onclick="execNoteCmd('foreColor','#EE0A24')" title="红色文字">A</button>
+            <button class="ntb-btn ntb-color" style="color:#FF976A;" onclick="execNoteCmd('foreColor','#FF976A')" title="橙色文字">A</button>
+            <button class="ntb-btn ntb-color" style="color:#07C160;" onclick="execNoteCmd('foreColor','#07C160')" title="绿色文字">A</button>
+            <button class="ntb-btn ntb-color" style="color:#1989FA;" onclick="execNoteCmd('foreColor','#1989FA')" title="蓝色文字">A</button>
+            <span class="ntb-sep"></span>
+            <button class="ntb-btn ntb-hl" style="background:#FFF3CD;" onclick="execNoteCmd('hiliteColor','#FFF3CD')" title="黄色高亮">🖌</button>
+            <button class="ntb-btn ntb-hl" style="background:#FFE0E0;" onclick="execNoteCmd('hiliteColor','#FFE0E0')" title="红色高亮">🖌</button>
+            <button class="ntb-btn ntb-hl" style="background:#D4F5D4;" onclick="execNoteCmd('hiliteColor','#D4F5D4')" title="绿色高亮">🖌</button>
+            <button class="ntb-btn ntb-hl" style="background:#D4EBFF;" onclick="execNoteCmd('hiliteColor','#D4EBFF')" title="蓝色高亮">🖌</button>
+            <span class="ntb-sep"></span>
+            <button class="ntb-btn" onclick="execNoteCmd('removeFormat')" title="清除格式">✕</button>
+          </div>
+          <div id="notesEditor" class="notes-editor" contenteditable="true" oninput="autoSaveNote()" placeholder="在这里写下你的学习笔记……"></div>
+        </div>
+      </div>
+
+    </div>
+
+    <!-- Tab 3: 习题 -->
+    <div class="page" id="page-quiz">
+      <div class="page-header">✏️ 习题练习</div>
+      <div class="page-subheader" id="quizSource">选择章节开始做题</div>
+
+      <!-- ===== 题源选择Tab ===== -->
+      <div class="btn-group mb-12" style="justify-content:center;" id="quizSourceTabs">
+        <button class="weui-btn weui-btn-sm weui-btn-primary" onclick="switchQuizSource('system')" id="quizTabSystem">📚 题库</button>
+        <button class="weui-btn weui-btn-sm weui-btn-default" onclick="switchQuizSource('user')" id="quizTabUser">📥 我的导入</button>
+        <button class="weui-btn weui-btn-sm weui-btn-default" onclick="switchQuizSource('paper')" id="quizTabPaper">📝 套题</button>
+      </div>
+
+      <!-- ===== 题库模式（默认显示） ===== -->
+      <div id="quizSourceSystem">
+        <div class="weui-card mb-12" id="quizChapterSelect">
+          <div class="weui-card-body">
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+              <select class="form-input" id="quizSubject" onchange="initQuizTab()" style="width:auto;min-width:90px;"></select>
+              <select class="form-input" id="quizChapter" onchange="loadChapterQuiz()" style="width:auto;flex:1;min-width:140px;">
+                <option value="">选择章节...</option>
+              </select>
+              <button class="weui-btn weui-btn-sm weui-btn-primary" onclick="startRandomQuiz()">随机练习</button>
+              <button class="weui-btn weui-btn-sm weui-btn-warn" onclick="UI.showModal('模考功能', '模考功能正在开发中，敬请期待！<br><br>📝 敬请关注后续版本更新。')">🏆 模考</button>
+            </div>
+          </div>
+        </div>
+        <div id="quizArea">
+          <div id="quizIndexList" style="display:none;"></div>
+          <div id="quizQuestionArea">
+            <div class="empty-state">
+              <div class="empty-state-icon">📝</div>
+              <div class="empty-state-text">选择一个章节开始做题</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- ===== 用户导入模式 ===== -->
+      <div id="quizSourceUser" style="display:none;">
+        <div class="weui-card mb-12">
+          <div class="weui-card-body">
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+              <select class="form-input" id="importQuizSubject" onchange="refreshImportedChapters()" style="width:auto;min-width:90px;"></select>
+              <select class="form-input" id="importQuizChapter" onchange="loadImportedChapterQuiz()" style="width:auto;flex:1;min-width:140px;">
+                <option value="">选择章节...</option>
+              </select>
+              <button class="weui-btn weui-btn-sm weui-btn-default" onclick="toggleImportPanel()">＋ 导入题目</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 导入面板（折叠） -->
+        <div id="importPanel" style="display:none;">
+          <div class="weui-card mb-12" style="border:2px dashed var(--weui-green);background:rgba(7,193,96,0.02);">
+            <div class="weui-card-header">📥 导入题目</div>
+            <div class="weui-card-body">
+              <!-- ★ 类型切换 -->
+              <div style="display:flex;gap:0;margin-bottom:12px;border-radius:8px;overflow:hidden;border:1px solid var(--weui-border);">
+                <div id="importTypeChapter" onclick="switchImportType('chapter')" style="flex:1;text-align:center;padding:8px;font-size:13px;font-weight:600;cursor:pointer;background:var(--weui-green);color:#fff;transition:all 0.2s;">🔖 章节习题</div>
+                <div id="importTypePaper" onclick="switchImportType('paper')" style="flex:1;text-align:center;padding:8px;font-size:13px;font-weight:600;cursor:pointer;background:var(--weui-bg-white);color:var(--weui-fg-1);transition:all 0.2s;">📝 套题试卷</div>
+              </div>
+              <!-- 文件上传 -->
+              <div id="fileImportArea" style="margin-bottom:12px;border:2px dashed var(--weui-border);border-radius:12px;padding:16px;text-align:center;cursor:pointer;" onclick="document.getElementById('fileImportInput').click()">
+                <div style="font-size:28px;">📂</div>
+                <div style="font-size:14px;color:var(--weui-fg-1);font-weight:500;margin:4px 0;">上传文件导入题目</div>
+                <div style="font-size:11px;color:var(--weui-fg-3);">
+                  支持 PDF / DOCX / TXT / Markdown
+                  <span style="color:var(--weui-green);font-weight:600;">（推荐 Markdown，识别最准确）</span>
+                </div>
+                <div style="font-size:11px;color:var(--weui-fg-3);margin-top:2px;">扫描版 PDF 请用 <strong>MinerU</strong> 转为 Markdown</div>
+                <input type="file" id="fileImportInput" accept=".pdf,.docx,.doc,.txt,.md,.markdown" style="display:none;" onchange="handleFileImport(this)" />
+              </div>
+
+              <!-- 大文件进度 -->
+              <div id="largeFileProgress" style="display:none;margin-bottom:12px;">
+                <div style="display:flex;justify-content:space-between;font-size:12px;">
+                  <span id="lfpPhase">⏳ 检测格式中...</span>
+                  <span id="lfpCount">0/0</span>
+                </div>
+                <div class="weui-progress mt-4" style="width:100%;">
+                  <div class="weui-progress-bar" id="lfpBar" style="width:0%;"></div>
+                </div>
+                <div style="font-size:11px;color:var(--weui-fg-3);margin-top:4px;" id="lfpMsg"></div>
+              </div>
+
+              <div style="text-align:center;margin:8px 0;color:var(--weui-fg-3);font-size:12px;">—— 或者 ——</div>
+
+              <!-- 文本粘贴 -->
+              <div style="margin-bottom:12px;">
+                <label class="manual-label">粘贴题目文本</label>
+                <textarea class="form-input manual-textarea" id="importTextInput" rows="10"
+                  placeholder="格式示例：
+下列关于资本成本的说法中，正确的是（  ）。
+A. 资本成本是企业的实际支出
+B. 资本成本是投资者要求的必要报酬率
+C. 债务资本成本通常高于权益资本成本
+D. 资本成本与投资风险无关
+答案：B
+解析：资本成本是投资者要求的必要报酬率..."></textarea>
+              </div>
+
+              <div class="manual-form-row">
+                <label class="manual-label">科目</label>
+                <select class="form-input" id="importSubject"></select>
+              </div>
+              <div class="manual-form-row" id="chapterRow">
+                <label class="manual-label">章节</label>
+                <select class="form-input" id="importChapter"><option value="">选择章节...</option></select>
+              </div>
+
+              <div style="text-align:center;margin-top:12px;">
+                <button class="weui-btn weui-btn-primary" onclick="confirmTextImport()">✅ 确认导入（文本）</button>
+                <button class="weui-btn weui-btn-sm weui-btn-default" onclick="document.getElementById('answerFileInput').click()" style="margin-left:6px;">📋 导入答案</button>
+                <input type="file" id="answerFileInput" accept=".txt,.md,.markdown" style="display:none;" onchange="handleAnswerImport(this)" />
+                <button class="weui-btn weui-btn-sm weui-btn-default" onclick="downloadMdTemplate()" style="margin-left:6px;">📥 MD模板</button>
+              </div>
+
+              <div id="importValidateResult" style="display:none;margin-top:10px;padding:10px;border-radius:8px;font-size:13px;"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 导入题目列表 -->
+        <div id="importedQuizList" class="empty-state">
+          <div class="empty-state-icon">📭</div>
+          <div class="empty-state-text">暂无导入题目，点击"+ 导入题目"开始</div>
+        </div>
+        <div id="importedQuizArea" style="display:none;"></div>
+      </div>
+
+      <!-- ===== 套题模式 ===== -->
+      <div id="quizSourcePaper" style="display:none;">
+        <div id="paperList"><div class="empty-state"><div class="empty-state-icon">📋</div><div class="empty-state-text">暂无套题，请在「我的导入」面板切换为"套题试卷"模式导入</div></div></div>
+        <div id="paperExamArea" style="display:none;"></div>
+      </div>
+
+      <!-- ===== 模考模式（公用，保留） ===== -->
+      <div id="mockExamMode" style="display:none;">
+        <div class="nav-back" onclick="exitMockExam()">← 退出模考</div>
+        <div class="weui-card" id="mockInfo">
+          <div class="weui-card-body" style="text-align:center;">
+            <div style="font-size:36px;font-weight:800;color:var(--weui-green);" id="mockTimer">120:00</div>
+            <div class="weui-progress mt-8" style="width:100%;"><div class="weui-progress-bar" id="mockProgress" style="width:0%;"></div></div>
+            <div style="font-size:12px;color:var(--weui-fg-3);margin-top:4px;" id="mockMeta">共10题 · 120分钟</div>
+          </div>
+        </div>
+        <div id="mockArea"></div>
+        <div id="mockReport" style="display:none;"></div>
+      </div>
+    </div>
+
+    <!-- Tab 4: 规划 -->
+    <div class="page" id="page-plan">
+      <div class="page-header">📋 学习规划</div>
+      <div class="page-subheader">管理你的备考进度</div>
+
+      <!-- 阶段切换 + 视图切换 -->
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;flex-wrap:wrap;gap:4px;">
+        <div class="btn-group" style="flex-wrap:wrap;" id="phaseBtns">
+          <button class="weui-btn weui-btn-sm weui-btn-primary" onclick="switchPhase(0)">📖 预习</button>
+          <button class="weui-btn weui-btn-sm weui-btn-default" onclick="switchPhase(1)">📚 基础</button>
+          <button class="weui-btn weui-btn-sm weui-btn-default" onclick="switchPhase(2)">🎯 强化</button>
+          <button class="weui-btn weui-btn-sm weui-btn-default" onclick="switchPhase(3)">🏁 冲刺</button>
+        </div>
+        <div class="btn-group" id="viewToggleBtns" style="flex-wrap:wrap;">
+          <button class="weui-btn weui-btn-sm weui-btn-primary" onclick="switchPlanView(0)">📋 列表</button>
+          <button class="weui-btn weui-btn-sm weui-btn-default" onclick="switchPlanView(1)">📌 看板</button>
+          <button class="weui-btn weui-btn-sm weui-btn-default" onclick="switchPlanView(2)">📅 日历</button>
+        </div>
+      </div>
+
+      <!-- 阶段概览 -->
+      <div class="weui-card">
+        <div class="weui-card-body">
+          <div style="display:flex;align-items:center;gap:12px;" id="planPhaseTitle">
+            <span style="font-size:14px;font-weight:600;">基础夯实期</span>
+            <span class="weui-tag weui-tag-green" id="planPhaseBadge">进行中</span>
+          </div>
+          <div style="display:flex;align-items:center;gap:12px;margin-top:8px;">
+            <div class="weui-progress"><div class="weui-progress-bar" style="width:0%;" id="planProgress"></div></div>
+            <span style="font-size:12px;color:var(--weui-fg-3);white-space:nowrap;" id="planProgressText">0%</span>
+          </div>
+          <div class="text-muted mt-8" style="font-size:12px;" id="planDateRange">5/22 → 6/30 (40天)</div>
+        </div>
+      </div>
+
+      <!-- 快捷操作 -->
+      <div class="weui-card">
+        <div class="weui-card-body">
+          <div class="btn-group" style="flex-direction:column;">
+            <button class="weui-btn weui-btn-default weui-btn-block" onclick="quickGeneratePlan()">⚡ 一键生成备考计划</button>
+            <button class="weui-btn weui-btn-default weui-btn-block" onclick="importCustomPlan()">📥 个性化定制计划（导入JSON规划文件）</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 科目模式配置（v5.4） -->
+      <div class="weui-card" id="subjectModeCard" style="display:none;">
+        <div class="weui-card-header">🎯 科目模式配置</div>
+        <div class="weui-card-body" id="subjectModePanel"></div>
+      </div>
+
+      <!-- 每日计划 -->
+      <div class="weui-card" id="expressReviewCard" style="display:none;">
+        <div class="weui-card-body" style="display:flex;align-items:center;gap:12px;cursor:pointer;" onclick="startExpressReview()">
+          <span style="font-size:28px;">⚡</span>
+          <div style="flex:1;">
+            <div style="font-size:15px;font-weight:600;">临考速背</div>
+            <div style="font-size:12px;color:var(--weui-fg-3);" id="expressReviewDesc">快速过考点卡片，考前冲刺提分</div>
+          </div>
+          <span style="color:var(--weui-fg-4);">→</span>
+        </div>
+      </div>
+      <div class="weui-card">
+
+
+      <div class="weui-card-header">📅 每日分配 <span style="font-size:11px;color:var(--weui-fg-3);">(点击↑↓调整顺序)</span></div>
+        <div class="weui-card-body" id="dailyPlanList">
+          <div class="empty-state">
+            <div class="empty-state-icon">📅</div>
+            <div class="empty-state-text">点击上方按钮生成学习计划</div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Tab 5: 错题本（独立页面） -->
+    <div class="page" id="page-wrongbook">
+      <div class="page-header">📕 错题本</div>
+      <div class="page-subheader" id="wrongBookTitle">按章节复习薄弱点</div>
+
+      <!-- 宏观类型面板 -->
+      <div id="wrongDiagnosisPanel"></div>
+
+      <!-- 统计概览 -->
+      <div class="weui-card mb-12">
+        <div class="weui-card-body">
+          <div style="display:flex;gap:12px;text-align:center;flex-wrap:wrap;" id="wrongSourceStats">
+            <div style="flex:1;min-width:70px;text-align:center;"><div style="font-size:20px;color:var(--weui-fg-3);">—</div><div style="font-size:11px;">加载中...</div></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 筛选栏 -->
+      <div class="weui-card mb-12">
+        <div class="weui-card-body">
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+            <select class="form-input" id="wrongSubjectFilter" onchange="renderWrongBookPage()" style="flex:1;min-width:80px;"></select>
+            <select class="form-input" id="wrongSourceFilter" onchange="renderWrongBookPage()" style="flex:1;min-width:80px;">
+              <option value="all">全部题源</option>
+              <option value="system">📚 题库</option>
+              <option value="user">📥 导入</option>
+              <option value="paper">📝 套题</option>
+            </select>
+            <select class="form-input" id="wrongChapterFilter" onchange="renderWrongBookPage()" style="flex:1;min-width:100px;">
+              <option value="all">全部章节</option>
+            </select>
+          </div>
+        </div>
+      </div>
+
+      <!-- 章节错题分布（热力图） -->
+      <div class="weui-card mb-12" id="wrongHeatmapCard">
+        <div class="weui-card-header">🔥 章节薄弱分布</div>
+        <div class="weui-card-body" id="wrongHeatmap">
+          <div style="text-align:center;color:var(--weui-fg-3);padding:10px;">加载中...</div>
+        </div>
+      </div>
+
+      <!-- 错题列表 -->
+      <div class="weui-card">
+        <div class="weui-card-header">
+          <span>📝 错题列表</span>
+          <span style="font-size:11px;color:var(--weui-fg-3);float:right;" id="wrongListCount"></span>
+        </div>
+        <div class="weui-card-body" id="wrongBookList"></div>
+        <div style="padding:8px;text-align:center;border-top:1px solid var(--weui-separator);display:flex;gap:6px;justify-content:center;flex-wrap:wrap;">
+          <button class="weui-btn weui-btn-sm weui-btn-primary" onclick="batchMasterWrong()">✅ 全选·已掌握</button>
+          <button class="weui-btn weui-btn-sm weui-btn-default" onclick="exportWrongBook()">📤 导出错题本</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Tab 6: 我的 -->
+    <div class="page" id="page-me">
+      <!-- 个人卡片 + 功能入口 -->
+      <div id="meContent">
+      <!-- ===== 登录面板 ===== -->
+      <div id="loginPanel">
+        <!-- 未登录状态 -->
+        <div id="loginNotLoggedIn">
+          <div class="weui-card profile-card login-card">
+            <div class="profile-avatar">👤</div>
+            <div class="profile-name">未登录</div>
+            <div class="profile-desc">登录后可同步学习数据到云端</div>
+            <div style="margin-top:12px;display:flex;gap:8px;justify-content:center;flex-wrap:wrap;">
+              <button class="weui-btn weui-btn-primary weui-btn-sm" onclick="handleLogin()" style="font-size:14px;">
+                🔐 微信登录
+              </button>
+              <button class="weui-btn weui-btn-default weui-btn-sm" onclick="handleAnonymousLogin()" style="font-size:14px;">
+                👤 匿名体验
+              </button>
+            </div>
+          </div>
+        </div>
+        <!-- 已登录状态 -->
+        <div id="loginLoggedIn" style="display:none;">
+          <div class="weui-card profile-card login-card">
+            <div class="profile-avatar" id="loginAvatar">👤</div>
+            <div class="profile-name" id="loginName">用户</div>
+            <div class="profile-desc" id="loginDesc">备考科目将在科目设置中配置</div>
+            <div class="login-sync-status" id="loginSyncStatus">
+              <span class="sync-dot" id="syncDot"></span>
+              <span id="syncText">同步状态检测中...</span>
+            </div>
+            <div style="margin-top:10px;display:flex;gap:6px;justify-content:center;flex-wrap:wrap;">
+              <button class="weui-btn weui-btn-default weui-btn-sm" id="btnBindWechat" onclick="handleBindWechat()" style="font-size:13px;display:none;">
+                🔗 绑定微信
+              </button>
+              <button class="weui-btn weui-btn-default weui-btn-sm" onclick="handleSyncNow()" style="font-size:13px;">
+                🔄 立即同步
+              </button>
+              <button class="weui-btn weui-btn-warn weui-btn-sm" onclick="handleLogout()" style="font-size:13px;">
+                退出登录
+              </button>
+            </div>
+          </div>
+        </div>
+        <!-- 离线模式 -->
+        <div id="loginOffline" style="display:none;">
+          <div class="weui-card profile-card login-card offline-card">
+            <div class="profile-avatar">📴</div>
+            <div class="profile-name">离线模式</div>
+            <div class="profile-desc">CloudBase 环境 ID 未配置，数据仅保存在本地浏览器</div>
+            <div class="profile-desc" style="font-size:11px;margin-top:4px;">
+              编辑 <code>config.js</code> 填入环境 ID 后刷新页面
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div style="text-align:right;margin-bottom:8px;">
+        <button class="weui-btn weui-btn-sm weui-btn-default" onclick="toggleSubjectSettings()">⚙️ 科目设置</button>
+      </div>
+
+      <!-- 科目设置面板（默认隐藏） -->
+      <div id="subjectSettings" style="display:none;">
+        <div class="weui-card">
+          <div class="weui-card-header">📝 备考科目选择 <span style="font-weight:400;font-size:12px;color:var(--weui-fg-3);">（可选，勾选后影响学习计划和统计）</span></div>
+          <div class="weui-card-body">
+            <div id="subjectCheckboxes"></div>
+            <div style="text-align:center;padding-top:12px;">
+              <button class="weui-btn weui-btn-primary" onclick="saveSubjectSettings()" style="font-size:14px;padding:8px 32px;">保存设置</button>
+              <button class="weui-btn weui-btn-default" onclick="toggleSubjectSettings()" style="font-size:14px;padding:8px 32px;margin-left:8px;">取消</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 功能入口 -->
+      <div class="action-grid">
+        <div class="action-card" onclick="UI.showToast('正在开发中，敬请期待 😊', 'info')">
+          <div class="action-card-icon">💬</div>
+          <div class="action-card-title">交流天地</div>
+          <div class="action-card-badge">开发中</div>
+        </div>
+        <div class="action-card" onclick="showStats()">
+          <div class="action-card-icon">📊</div>
+          <div class="action-card-title">学习统计</div>
+          <div class="action-card-badge">薄弱点 & 错题</div>
+        </div>
+        <div class="action-card" onclick="showQRCode()">
+          <div class="action-card-icon">📱</div>
+          <div class="action-card-title">社群</div>
+          <div class="action-card-badge">备考交流群</div>
+        </div>
+        <div class="action-card" onclick="showRegulationSearch()">
+          <div class="action-card-icon">📜</div>
+          <div class="action-card-title">法规速查</div>
+          <div class="action-card-badge">6科法规</div>
+        </div>
+      </div>
+
+      <!-- 快速统计 -->
+      <div class="weui-card mt-16" id="quickStats">
+        <div class="weui-card-body">
+          <div style="display:flex;justify-content:space-around;text-align:center;flex-wrap:wrap;gap:12px;">
+            <div>
+              <div style="font-size:24px;font-weight:700;color:var(--weui-green);" id="qsCompleted">0</div>
+              <div style="font-size:11px;color:var(--weui-fg-3);">加权完成度</div>
+            </div>
+            <div>
+              <div style="font-size:24px;font-weight:700;color:var(--weui-red);" id="qsWrong">0</div>
+              <div style="font-size:11px;color:var(--weui-fg-3);">待复习错题</div>
+            </div>
+            <div>
+              <div style="font-size:24px;font-weight:700;color:var(--weui-blue);" id="qsHours">0h</div>
+              <div style="font-size:11px;color:var(--weui-fg-3);">本周学习</div>
+            </div>
+            <div>
+              <div style="font-size:24px;font-weight:700;color:#9B59B6;" id="qsTotalHours">0h</div>
+              <div style="font-size:11px;color:var(--weui-fg-3);">开累学习</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 错题本入口 -->
+      <div class="weui-card mt-12" onclick="switchTab('wrongbook')" style="cursor:pointer;">
+        <div class="weui-card-body" style="display:flex;align-items:center;gap:12px;">
+          <span style="font-size:28px;">📕</span>
+          <div style="flex:1;">
+            <div style="font-size:15px;font-weight:600;">错题本（新版）</div>
+            <div style="font-size:12px;color:var(--weui-fg-3);" id="wrongBookCardCount">查看详情</div>
+          </div>
+          <span style="color:var(--weui-fg-4);">→</span>
+        </div>
+      </div>
+
+      <!-- 数据管理 -->
+      <div class="weui-card mt-12">
+        <div class="weui-card-header">💾 数据管理</div>
+        <div class="weui-card-body">
+          <div class="btn-group" style="flex-direction:column;">
+            <button class="weui-btn weui-btn-default weui-btn-block" onclick="exportAllData()">📤 导出全部数据（备份）</button>
+            <button class="weui-btn weui-btn-default weui-btn-block" onclick="document.getElementById('importAllInput').click()">📥 导入备份数据（恢复）</button>
+            <input type="file" id="importAllInput" accept=".json" style="display:none;" onchange="importAllData(this)" />
+          </div>
+          <div style="font-size:11px;color:var(--weui-fg-3);margin-top:8px;text-align:center;">导出为 JSON 备份文件，可跨设备恢复。导入将覆盖当前数据，建议先导出备份。</div>
+        </div>
+      </div>
+      </div><!-- end meContent -->
+
+      <!-- 学习统计 (子页面，在"我的"Tab内) -->
+      <div id="statsDashboard" style="display:none;">
+        <div class="nav-back" onclick="hideStats()">← 返回</div>
+        <div class="page-header">📊 学习数据看板</div>
+
+        <!-- 错题分布 -->
+        <div class="weui-card">
+          <div class="weui-card-header">❌ 错题分布（按科目）</div>
+          <div class="weui-card-body" style="display:flex;justify-content:center;">
+            <div style="width:180px;height:180px;flex-shrink:0;">
+              <canvas id="chartWrongPie"></canvas>
+            </div>
+          </div>
+        </div>
+
+        <!-- 个人知识薄弱点分析 -->
+        <div class="weui-card">
+          <div class="weui-card-header">🎯 个人知识薄弱点分析</div>
+          <div class="weui-card-body" id="weaknessAnalysis">
+            <div style="text-align:center;color:var(--weui-fg-3);padding:20px 0;">加载中...</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 设置（在meContent之外，page-me内直接显示） -->
+      <div class="settings-group mt-16">
+        <div class="settings-group-title">学习设置</div>
+        <div class="form-item">
+          <span class="form-label">考试日期</span>
+          <input type="date" class="form-input" id="settingExamDate" onchange="saveSettings()">
+        </div>
+        <div class="form-item">
+          <span class="form-label">工作日学习时长（周一~周五）</span>
+          <input type="number" class="form-input" id="settingWorkdayHours" min="0.5" max="16" step="0.5" onchange="saveSettings()">
+        </div>
+        <div class="form-item">
+          <span class="form-label">周末学习时长（周六~周日）</span>
+          <input type="number" class="form-input" id="settingWeekendHours" min="0.5" max="16" step="0.5" onchange="saveSettings()">
+        </div>
+        <div class="form-item">
+          <span class="form-label">每周学习日</span>
+          <div class="day-checkboxes" id="studyDayCheckboxes">
+            <!-- JS动态渲染 -->
+          </div>
+        </div>
+        <div class="form-item">
+          <span class="form-label">当年大纲已公布</span>
+          <label class="weui-switch">
+            <input type="checkbox" id="settingSyllabusPublished" onchange="saveSettings()">
+            <span class="weui-switch-track"></span>
+          </label>
+        </div>
+        <div class="form-item">
+          <span class="form-label">重考模式</span>
+          <label class="weui-switch">
+            <input type="checkbox" id="settingIsRetaker" onchange="saveSettings();toggleRetakerFields()">
+            <span class="weui-switch-track"></span>
+          </label>
+        </div>
+        <div id="retakerFields" style="display:none;">
+          <div class="form-item">
+            <span class="form-label">上次考试年份</span>
+            <input type="number" class="form-input" id="settingPrevYear" min="2020" max="2026" onchange="saveSettings()" style="width:120px;">
+          </div>
+          <div class="form-item">
+            <span class="form-label">未通过科目得分</span>
+            <div id="retakerScoreFields"></div>
+          </div>
+        </div>
+        <div class="form-item">
+          <span class="form-label">计划验证模式</span>
+          <select class="form-input" id="settingValidationMode" onchange="saveSettings()" style="width:180px;">
+            <option value="confirm">弹窗确认 (默认)</option>
+            <option value="strict">严格模式 (警告也阻止)</option>
+            <option value="silent">静默模式 (自动修复)</option>
+          </select>
+          <div style="font-size:11px;color:var(--weui-fg-4);margin-top:4px;">控制生成计划时的校验严格程度</div>
+        </div>
+      </div>
+
+      <div class="settings-group">
+        <div class="settings-group-title">数据管理</div>
+        <div class="form-item" onclick="exportData()">
+          <span class="form-label">📤 导出学习数据</span>
+          <span style="color:var(--weui-fg-4);">JSON</span>
+        </div>
+        <div class="form-item" onclick="importData()">
+          <span class="form-label">📥 导入学习数据</span>
+          <input type="file" id="importFileInput" accept=".json" style="display:none;" onchange="handleImport(event)">
+        </div>
+        <div class="form-item">
+          <span class="form-label">存储用量</span>
+          <span style="font-size:13px;color:var(--weui-fg-2);" id="storageUsage">0 KB</span>
+        </div>
+      </div>
+
+      <div class="version">v2.0.0 · CPA备考网页版 · CloudBase 登录 & 云同步</div>
+
+      <!-- 法规速查 (子页面，在"我的"Tab内) -->
+      <div id="regulationSearch" style="display:none;">
+        <div class="nav-back" onclick="hideRegulationSearch()">← 返回我的</div>
+        <div class="page-header">📜 法规速查</div>
+
+        <!-- 科目切换Tab -->
+        <div class="subtab-nav" id="regulationSubjectTabs">
+          <!-- JS 动态渲染 -->
+        </div>
+
+        <!-- 搜索 -->
+        <div class="weui-card mb-12">
+          <div class="weui-card-body">
+            <input type="text" class="form-input" id="regulationSearchInput"
+                   placeholder="搜索法规（如：公司法、证券、注册资本）..."
+                   style="width:100%;font-size:15px;padding:10px 14px;"
+                   oninput="filterRegulations()" autocomplete="off">
+          </div>
+        </div>
+
+        <!-- 结果 -->
+        <div id="regulationResults"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===== 底部TabBar ===== -->
+  <div class="tabbar" id="tabbar">
+    <div class="tabbar-item active" data-tab="home" onclick="switchTab('home')">
+      <span class="tab-icon">🏠</span>
+      <span class="tab-label">首页</span>
+    </div>
+    <div class="tabbar-item" data-tab="study" onclick="switchTab('study')">
+      <span class="tab-icon">📖</span>
+      <span class="tab-label">学习</span>
+    </div>
+    <div class="tabbar-item" data-tab="quiz" onclick="switchTab('quiz')">
+      <span class="tab-icon">✏️</span>
+      <span class="tab-label">习题</span>
+    </div>
+    <div class="tabbar-item" data-tab="plan" onclick="switchTab('plan')">
+      <span class="tab-icon">📋</span>
+      <span class="tab-label">规划</span>
+    </div>
+    <div class="tabbar-item" data-tab="me" onclick="switchTab('me')">
+      <span class="tab-icon">👤</span>
+      <span class="tab-label">我的</span>
+    </div>
+  </div>
+</div>
+
+<!-- JS 依赖 -->
+<script src="vendor/katex.min.js"></script>
+<script src="vendor/chart.min.js"></script>
+
+<!-- 难度加权数据（首页进度环计算） -->
+<script src="data/chapter-weights.js"></script>
+
+<!-- 数据文件 -->
+<script src="data/subjects.js"></script>
+<script src="data/strategy-guide.js"></script>
+<script src="data/cai-guan/chapters.js"></script>
+<script src="data/cai-guan/knowledge.js"></script>
+<script src="data/cai-guan/knowledge-base.js"></script>
+<script src="data/cai-guan/exercises.js"></script>
+<script src="data/cai-guan/formulas.js"></script>
+<script src="data/cai-guan/regulations.js"></script>
+<script src="data/cai-guan/mindmap.js"></script>
+<script src="data/zhan-lue/chapters.js"></script>
+<script src="data/zhan-lue/knowledge.js"></script>
+<script src="data/zhan-lue/knowledge-base.js"></script>
+<script src="data/zhan-lue/exercises.js"></script>
+<script src="data/zhan-lue/formulas.js"></script>
+<script src="data/zhan-lue/regulations.js"></script>
+<script src="data/zhan-lue/mindmap.js"></script>
+<script src="data/kuai-ji/chapters.js"></script>
+<script src="data/kuai-ji/knowledge.js"></script>
+<script src="data/kuai-ji/regulations.js"></script>
+<script src="data/shen-ji/chapters.js"></script>
+<script src="data/shen-ji/knowledge.js"></script>
+<script src="data/shen-ji/regulations.js"></script>
+<script src="data/shui-fa/chapters.js"></script>
+<script src="data/shui-fa/knowledge.js"></script>
+<script src="data/shui-fa/regulations.js"></script>
+<script src="data/jing-ji-fa/chapters.js"></script>
+<script src="data/jing-ji-fa/knowledge.js"></script>
+<script src="data/jing-ji-fa/regulations.js"></script>
+
+<!-- 诊断数据（6科全量占位，仅战略有数据） -->
+<script src="data/cai-guan/diagnostic.js"></script>
+<script src="data/cai-guan/framework.js"></script>
+<script src="data/cai-guan/preview.js"></script>
+<script src="data/zhan-lue/diagnostic.js"></script>
+<script src="data/zhan-lue/framework.js"></script>
+<script src="data/zhan-lue/preview.js"></script>
+<script src="data/kuai-ji/diagnostic.js"></script>
+<script src="data/shen-ji/diagnostic.js"></script>
+<script src="data/shui-fa/diagnostic.js"></script>
+<script src="data/jing-ji-fa/diagnostic.js"></script>
+
+<!-- 核心JS -->
+<script src="config.js"></script>
+<script src="js/cloud.js"></script>
+<script src="js/storage.js"></script>
+<script src="js/plan-generator.js"></script>
+<script src="js/ui-components.js"></script>
+<script src="js/card-swiper.js"></script>
+<script src="js/file-import.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>
